@@ -1,22 +1,35 @@
 import type { GlassConfig } from '@ybouane/liquidglass';
 
+// Exact 34 horizontal blind slats extracted from public/landing-bg.svg (viewBox 1200x720)
+export const BLIND_SLATS: ReadonlyArray<readonly [number, number]> = [
+  [0, 31.5], [21.6, 52.2], [42.3, 72], [63.9, 92.7], [84.6, 112.5],
+  [106.2, 133.2], [126.9, 153], [148.5, 173.7], [169.2, 193.5], [190.8, 214.2],
+  [211.5, 234], [233.1, 254.7], [253.8, 274.5], [275.4, 295.2], [296.1, 315],
+  [317.7, 335.7], [338.4, 355.5], [360, 376.2], [381.6, 396.9], [402.3, 416.7],
+  [423.9, 437.4], [444.6, 457.2], [466.2, 477.9], [486.9, 497.7], [508.5, 518.4],
+  [529.2, 538.2], [550.8, 558.9], [571.5, 578.7], [593.1, 599.4], [613.8, 619.2],
+  [635.4, 639.9], [656.1, 659.7], [677.7, 680.4], [698.4, 700.2],
+];
+
+const SLAT_TEX_H = 720; // 1 x 720 1D lookup strip (only 2.8 KB uploaded per frame!)
+
 export interface TableGlassOptions {
+  bgCanvas: HTMLCanvasElement;
   canvas: HTMLCanvasElement;
   config: GlassConfig;
   pillWidth: number;
   pillHeight: number;
   initialAngleDeg: number;
-  /** Offset from viewport center for initial pill center */
   initialOffsetX: number;
   initialOffsetY: number;
-  /** Draw the full upright scene into the provided 2D context at CSS pixel dimensions */
-  drawScene: (ctx: CanvasRenderingContext2D, width: number, height: number) => void;
-  /** Optional callback for cursor changes ('grab' | 'grabbing' | '') */
+  /** Draw ONLY the transparent foreground elements (no bg color / no blinds) */
+  drawForeground: (ctx: CanvasRenderingContext2D, width: number, height: number) => void;
+  animateBlinds?: boolean;
   onCursorChange?: (cursor: string) => void;
 }
 
 const SHADOW_PAD = 28;
-const BLUR_ITERATIONS = 6;
+const BLUR_ITERATIONS = 2;
 
 const VS_QUAD = `
 attribute vec2 a_pos;
@@ -24,6 +37,19 @@ varying vec2 v_uv;
 void main() {
   v_uv = a_pos * 0.5 + 0.5;
   gl_Position = vec4(a_pos, 0.0, 1.0);
+}`;
+
+// Pure 2-lookup shader: ZERO loops, ZERO sin(), ZERO branches!
+const FS_BLINDS = `
+precision mediump float;
+uniform sampler2D u_bgStaticTex;
+uniform sampler2D u_slatTex;
+varying vec2 v_uv;
+void main() {
+  vec3 baseBg = vec3(0.9098039); // #e8e8e8
+  vec3 col = texture2D(u_bgStaticTex, v_uv).rgb;
+  float m = texture2D(u_slatTex, vec2(0.5, v_uv.y)).a;
+  gl_FragColor = vec4(mix(baseBg, col, m * 0.49), 1.0);
 }`;
 
 const FS_BLUR = `
@@ -73,8 +99,10 @@ void main() {
 const FS_GLASS = `
 precision highp float;
 
-uniform sampler2D u_bgTex;
-uniform sampler2D u_blurTex;
+uniform sampler2D u_bgStaticTex;
+uniform sampler2D u_slatTex;
+uniform sampler2D u_fgTex;
+uniform sampler2D u_fgBlurTex;
 uniform vec2 u_size;
 uniform float u_radius;
 uniform vec2 u_res;
@@ -114,6 +142,13 @@ float hash(vec2 p) {
   return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453);
 }
 
+vec3 evalBlinds(vec2 uv) {
+  vec3 baseBg = vec3(0.9098039); // #e8e8e8
+  vec3 col = texture2D(u_bgStaticTex, uv).rgb;
+  float m = texture2D(u_slatTex, vec2(0.5, uv.y)).a;
+  return mix(baseBg, col, m * 0.49);
+}
+
 void main() {
   vec2 half_ = u_size * 0.5;
   float r = min(u_radius, min(half_.x, half_.y));
@@ -122,7 +157,6 @@ void main() {
   float c = cos(u_angle);
   float s = sin(u_angle);
 
-  // Rotate world-vertical shadow offset into pill-local coordinates
   vec2 shadowOffLocal = vec2(s * u_shadowOffY, c * u_shadowOffY);
 
   if (sdf > 0.0) {
@@ -159,7 +193,6 @@ void main() {
 
   float depth = smoothstep(0.0, zR, inside);
 
-  // Refraction in pill-local pixels, then rotated back to world space
   float ior = 1.5;
   float refrPow = 1.0 - 1.0 / ior;
   float thickness = hC * 2.0;
@@ -197,15 +230,27 @@ void main() {
   vec2 caD = caWorld * pxToUV;
   vec2 base = v_screenUV + refr + micro;
 
+  vec3 bgR = evalBlinds(base + caD);
+  vec3 bgG = evalBlinds(base);
+  vec3 bgB = evalBlinds(base - caD);
+
+  vec4 fgSr = texture2D(u_fgTex, base + caD);
+  vec4 fgSg = texture2D(u_fgTex, base);
+  vec4 fgSb = texture2D(u_fgTex, base - caD);
+
+  vec4 fgBr = texture2D(u_fgBlurTex, base + caD);
+  vec4 fgBg = texture2D(u_fgBlurTex, base);
+  vec4 fgBb = texture2D(u_fgBlurTex, base - caD);
+
   vec3 sharp = vec3(
-    texture2D(u_bgTex, base + caD).r,
-    texture2D(u_bgTex, base).g,
-    texture2D(u_bgTex, base - caD).b
+    mix(bgR.r, fgSr.r, fgSr.a),
+    mix(bgG.g, fgSg.g, fgSg.a),
+    mix(bgB.b, fgSb.b, fgSb.a)
   );
   vec3 blur = vec3(
-    texture2D(u_blurTex, base + caD).r,
-    texture2D(u_blurTex, base).g,
-    texture2D(u_blurTex, base - caD).b
+    mix(bgR.r, fgBr.r, fgBr.a),
+    mix(bgG.g, fgBg.g, fgBg.a),
+    mix(bgB.b, fgBb.b, fgBb.a)
   );
 
   float edgeMix = (1.0 - edge * 0.15);
@@ -217,7 +262,6 @@ void main() {
   col = mix(col, col * vec3(0.92, 0.95, 1.05), u_tint);
   col *= 1.0 + 0.06 * depth;
 
-  // World-space normal XY for overhead lighting that stays fixed as the pill spins
   vec2 nWorldXY = vec2(N.x * c - N.y * s, N.x * s + N.y * c);
   vec3 Nworld = normalize(vec3(nWorldXY, N.z));
 
@@ -304,32 +348,90 @@ function roundedRectSDF(px: number, py: number, hx: number, hy: number, r: numbe
   return Math.min(Math.max(qx, qy), 0) + Math.hypot(mx, my) - r;
 }
 
+/** Draw the 3 static Figma linear-gradient shapes once into a 1200x720 canvas */
+function buildStaticBgCanvas(): HTMLCanvasElement {
+  const c = document.createElement('canvas');
+  c.width = 1200;
+  c.height = 720;
+  const ctx = c.getContext('2d')!;
+
+  const g0 = ctx.createLinearGradient(600, 0, 600, 720);
+  g0.addColorStop(0.25, '#CFC5AA');
+  g0.addColorStop(1, '#E8E0D9');
+  ctx.fillStyle = g0;
+  ctx.fillRect(0, 0, 1200, 720);
+
+  const g1 = ctx.createLinearGradient(600, -360, 600, 360);
+  g1.addColorStop(0.25, '#CFC5AA');
+  g1.addColorStop(1, '#E8E0D9');
+  ctx.fillStyle = g1;
+  ctx.beginPath();
+  ctx.ellipse(600, 0, 600, 360, 0, 0, Math.PI * 2);
+  ctx.fill();
+
+  const g2 = ctx.createLinearGradient(600, 360, 600, 1080);
+  g2.addColorStop(0.25, '#CFC5AA');
+  g2.addColorStop(1, '#E8E0D9');
+  ctx.fillStyle = g2;
+  ctx.beginPath();
+  ctx.ellipse(600, 720, 600, 360, 0, 0, Math.PI * 2);
+  ctx.fill();
+
+  return c;
+}
+
+function createLinearTexture(gl: WebGLRenderingContext): WebGLTexture {
+  const tex = gl.createTexture()!;
+  gl.bindTexture(gl.TEXTURE_2D, tex);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+  return tex;
+}
+
 export class TableGlassController {
+  private bgCanvas: HTMLCanvasElement;
+  private bgGl: WebGLRenderingContext;
+  private bgProg: WebGLProgram;
+  private bgQuadBuf: WebGLBuffer;
+  private bgStaticTex: WebGLTexture;
+  private bgSlatTex: WebGLTexture;
+  private bgPosLoc = -1;
+
   private canvas: HTMLCanvasElement;
   private gl: WebGLRenderingContext;
   private config: GlassConfig;
   private pillW: number;
   private pillH: number;
-  private drawScene: TableGlassOptions['drawScene'];
+  private drawForeground: TableGlassOptions['drawForeground'];
   private onCursorChange?: TableGlassOptions['onCursorChange'];
+  private animateBlinds: boolean;
 
   private blurProg: WebGLProgram;
   private glassProg: WebGLProgram;
   private quadBuf: WebGLBuffer;
   private glassBuf: WebGLBuffer;
 
-  private bgTex: WebGLTexture;
-  private blurTexA: WebGLTexture;
-  private blurTexB: WebGLTexture;
+  private glassBgStaticTex: WebGLTexture;
+  private glassSlatTex: WebGLTexture;
+  private fgTex: WebGLTexture;
+  private fgBlurTexA: WebGLTexture;
+  private fgBlurTexB: WebGLTexture;
   private blurFbA: WebGLFramebuffer;
   private blurFbB: WebGLFramebuffer;
 
-  private sceneCanvas: HTMLCanvasElement;
-  private sceneCtx: CanvasRenderingContext2D;
+  private fgCanvas: HTMLCanvasElement;
+  private fgCtx: CanvasRenderingContext2D;
+
+  // Reusable 1x720 RGBA buffer (only 2.8 KB) updated on CPU each frame
+  private slatData = new Uint8Array(SLAT_TEX_H * 4);
 
   private dpr = 1;
   private vw = 1;
   private vh = 1;
+  private blurW = 1;
+  private blurH = 1;
 
   // Rigid body state (CSS px, radians)
   private cx = 0;
@@ -346,6 +448,7 @@ export class TableGlassController {
   private grabLocalY = 0;
   private lastMoveTime = 0;
 
+  private startTime = performance.now();
   private rafId: number | null = null;
   private lastFrameTime = 0;
   private destroyed = false;
@@ -362,14 +465,43 @@ export class TableGlassController {
   private onResizeBound: () => void;
 
   constructor(opts: TableGlassOptions) {
+    this.bgCanvas = opts.bgCanvas;
     this.canvas = opts.canvas;
     this.config = opts.config;
     this.pillW = opts.pillWidth;
     this.pillH = opts.pillHeight;
     this.angle = (opts.initialAngleDeg * Math.PI) / 180;
-    this.drawScene = opts.drawScene;
+    this.drawForeground = opts.drawForeground;
+    this.animateBlinds = opts.animateBlinds ?? true;
     this.onCursorChange = opts.onCursorChange;
 
+    const staticBgCanvas = buildStaticBgCanvas();
+
+    // 1. Background WebGL context (2 texture lookups per pixel — instant!)
+    const bgGl = this.bgCanvas.getContext('webgl', { alpha: false, antialias: false });
+    if (!bgGl) throw new Error('WebGL not available for background');
+    this.bgGl = bgGl;
+    this.bgProg = createProgram(bgGl, VS_QUAD, FS_BLINDS);
+    this.bgPosLoc = bgGl.getAttribLocation(this.bgProg, 'a_pos');
+    this.bgQuadBuf = bgGl.createBuffer()!;
+    bgGl.bindBuffer(bgGl.ARRAY_BUFFER, this.bgQuadBuf);
+    bgGl.bufferData(bgGl.ARRAY_BUFFER, new Float32Array([-1, -1, 1, -1, -1, 1, 1, 1]), bgGl.STATIC_DRAW);
+
+    this.bgStaticTex = createLinearTexture(bgGl);
+    bgGl.bindTexture(bgGl.TEXTURE_2D, this.bgStaticTex);
+    bgGl.pixelStorei(bgGl.UNPACK_FLIP_Y_WEBGL, true);
+    bgGl.texImage2D(bgGl.TEXTURE_2D, 0, bgGl.RGBA, bgGl.RGBA, bgGl.UNSIGNED_BYTE, staticBgCanvas);
+
+    this.bgSlatTex = createLinearTexture(bgGl);
+    bgGl.bindTexture(bgGl.TEXTURE_2D, this.bgSlatTex);
+    bgGl.pixelStorei(bgGl.UNPACK_FLIP_Y_WEBGL, true);
+    bgGl.texImage2D(bgGl.TEXTURE_2D, 0, bgGl.RGBA, 1, SLAT_TEX_H, 0, bgGl.RGBA, bgGl.UNSIGNED_BYTE, this.slatData);
+
+    bgGl.useProgram(this.bgProg);
+    bgGl.uniform1i(bgGl.getUniformLocation(this.bgProg, 'u_bgStaticTex'), 0);
+    bgGl.uniform1i(bgGl.getUniformLocation(this.bgProg, 'u_slatTex'), 1);
+
+    // 2. Glass WebGL context
     const gl = this.canvas.getContext('webgl', {
       alpha: true,
       premultipliedAlpha: false,
@@ -378,10 +510,10 @@ export class TableGlassController {
     if (!gl) throw new Error('WebGL not available');
     this.gl = gl;
 
-    this.sceneCanvas = document.createElement('canvas');
-    const sCtx = this.sceneCanvas.getContext('2d');
-    if (!sCtx) throw new Error('2D context not available');
-    this.sceneCtx = sCtx;
+    this.fgCanvas = document.createElement('canvas');
+    const fCtx = this.fgCanvas.getContext('2d');
+    if (!fCtx) throw new Error('2D context not available');
+    this.fgCtx = fCtx;
 
     this.blurProg = createProgram(gl, VS_QUAD, FS_BLUR);
     this.glassProg = createProgram(gl, VS_GLASS, FS_GLASS);
@@ -392,7 +524,8 @@ export class TableGlassController {
 
     this.glassPosLoc = gl.getAttribLocation(this.glassProg, 'a_pos');
     const uNames = [
-      'u_bgTex', 'u_blurTex', 'u_center', 'u_size', 'u_res', 'u_pad', 'u_angle',
+      'u_bgStaticTex', 'u_slatTex', 'u_fgTex', 'u_fgBlurTex',
+      'u_center', 'u_size', 'u_res', 'u_pad', 'u_angle',
       'u_radius', 'u_refract', 'u_chroma', 'u_edgeHL', 'u_spec', 'u_fresnel',
       'u_distort', 'u_alpha', 'u_sat', 'u_tint', 'u_zRadius', 'u_brightness',
       'u_shadowAlpha', 'u_shadowSpread', 'u_shadowOffY', 'u_bevelMode',
@@ -401,56 +534,50 @@ export class TableGlassController {
       this.glassUniforms[name] = gl.getUniformLocation(this.glassProg, name);
     }
 
-    // Full-screen quad for blur passes
     this.quadBuf = gl.createBuffer()!;
     gl.bindBuffer(gl.ARRAY_BUFFER, this.quadBuf);
-    gl.bufferData(
-      gl.ARRAY_BUFFER,
-      new Float32Array([-1, -1, 1, -1, -1, 1, 1, 1]),
-      gl.STATIC_DRAW
-    );
+    gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 1, -1, -1, 1, 1, 1]), gl.STATIC_DRAW);
 
-    // Panel quad [-1, 1] scaled by u_size * 0.5 + u_pad
     this.glassBuf = gl.createBuffer()!;
     gl.bindBuffer(gl.ARRAY_BUFFER, this.glassBuf);
-    gl.bufferData(
-      gl.ARRAY_BUFFER,
-      new Float32Array([-1, -1, 1, -1, -1, 1, 1, 1]),
-      gl.STATIC_DRAW
-    );
+    gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 1, -1, -1, 1, 1, 1]), gl.STATIC_DRAW);
 
-    this.bgTex = this.createTexture();
-    this.blurTexA = this.createTexture();
-    this.blurTexB = this.createTexture();
-    this.blurFbA = this.createFramebuffer(this.blurTexA);
-    this.blurFbB = this.createFramebuffer(this.blurTexB);
+    this.glassBgStaticTex = createLinearTexture(gl);
+    gl.bindTexture(gl.TEXTURE_2D, this.glassBgStaticTex);
+    gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, true);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, staticBgCanvas);
+
+    this.glassSlatTex = createLinearTexture(gl);
+    gl.bindTexture(gl.TEXTURE_2D, this.glassSlatTex);
+    gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, true);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 1, SLAT_TEX_H, 0, gl.RGBA, gl.UNSIGNED_BYTE, this.slatData);
+
+    this.fgTex = createLinearTexture(gl);
+    this.fgBlurTexA = createLinearTexture(gl);
+    this.fgBlurTexB = createLinearTexture(gl);
+    this.blurFbA = this.createFramebuffer(this.fgBlurTexA);
+    this.blurFbB = this.createFramebuffer(this.fgBlurTexB);
 
     this.onPointerDownBound = this.handlePointerDown.bind(this);
     this.onPointerMoveBound = this.handlePointerMove.bind(this);
     this.onPointerUpBound = this.handlePointerUp.bind(this);
     this.onResizeBound = this.resize.bind(this);
 
+    this.updateSlatTexture(0);
     this.resize();
     this.cx = this.vw / 2 + opts.initialOffsetX;
     this.cy = this.vh / 2 + opts.initialOffsetY;
-    this.render();
+    this.renderFrame();
 
     window.addEventListener('resize', this.onResizeBound);
     window.addEventListener('pointerdown', this.onPointerDownBound, { passive: false });
     window.addEventListener('pointermove', this.onPointerMoveBound);
     window.addEventListener('pointerup', this.onPointerUpBound);
     window.addEventListener('pointercancel', this.onPointerUpBound);
-  }
 
-  private createTexture(): WebGLTexture {
-    const gl = this.gl;
-    const tex = gl.createTexture()!;
-    gl.bindTexture(gl.TEXTURE_2D, tex);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
-    return tex;
+    if (this.animateBlinds) {
+      this.startLoop();
+    }
   }
 
   private createFramebuffer(tex: WebGLTexture): WebGLFramebuffer {
@@ -462,16 +589,45 @@ export class TableGlassController {
     return fb;
   }
 
-  public updateConfig(config: GlassConfig): void {
-    this.config = config;
-    this.updateBlur();
-    this.render();
+  /** Compute the 1x720 pulsating blind mask on CPU (34 sin() calls total!) and upload 2.8 KB */
+  private updateSlatTexture(tSec: number): void {
+    const data = this.slatData;
+    // Clear alpha channel
+    for (let y = 0; y < SLAT_TEX_H; y++) {
+      data[y * 4 + 3] = 0;
+    }
+
+    for (let i = 0; i < BLIND_SLATS.length; i++) {
+      const [y0, y1] = BLIND_SLATS[i];
+      const baseH = y1 - y0;
+      const cy = 0.5 * (y0 + y1);
+      const wave = 0.5 + 0.5 * Math.sin(tSec * 1.4 - i * 0.28);
+      const halfH = 0.5 * baseH * (0.55 + 0.65 * wave);
+      const start = Math.max(0, Math.floor(cy - halfH - 1));
+      const end = Math.min(SLAT_TEX_H - 1, Math.ceil(cy + halfH + 1));
+
+      for (let y = start; y <= end; y++) {
+        const dist = Math.abs(y + 0.5 - cy) - halfH;
+        const a = dist <= -0.5 ? 255 : dist >= 0.5 ? 0 : Math.round((0.5 - dist) * 255);
+        const idx = y * 4 + 3;
+        if (a > data[idx]) data[idx] = a;
+      }
+    }
+
+    // Upload the tiny 2.8 KB 1D strip to both contexts via texSubImage2D
+    this.bgGl.bindTexture(this.bgGl.TEXTURE_2D, this.bgSlatTex);
+    this.bgGl.pixelStorei(this.bgGl.UNPACK_FLIP_Y_WEBGL, true);
+    this.bgGl.texSubImage2D(this.bgGl.TEXTURE_2D, 0, 0, 0, 1, SLAT_TEX_H, this.bgGl.RGBA, this.bgGl.UNSIGNED_BYTE, data);
+
+    this.gl.bindTexture(this.gl.TEXTURE_2D, this.glassSlatTex);
+    this.gl.pixelStorei(this.gl.UNPACK_FLIP_Y_WEBGL, true);
+    this.gl.texSubImage2D(this.gl.TEXTURE_2D, 0, 0, 0, 1, SLAT_TEX_H, this.gl.RGBA, this.gl.UNSIGNED_BYTE, data);
   }
 
-  public refreshScene(): void {
+  public refreshForeground(): void {
     if (this.destroyed) return;
-    this.captureSceneAndBlur();
-    this.render();
+    this.captureForegroundAndBlur();
+    this.renderGlass();
   }
 
   public resize(): void {
@@ -486,51 +642,52 @@ export class TableGlassController {
     const pw = Math.round(this.vw * this.dpr);
     const ph = Math.round(this.vh * this.dpr);
 
+    this.bgCanvas.width = this.vw;
+    this.bgCanvas.height = this.vh;
+    this.bgCanvas.style.width = `${this.vw}px`;
+    this.bgCanvas.style.height = `${this.vh}px`;
+
     this.canvas.width = pw;
     this.canvas.height = ph;
     this.canvas.style.width = `${this.vw}px`;
     this.canvas.style.height = `${this.vh}px`;
 
-    this.sceneCanvas.width = pw;
-    this.sceneCanvas.height = ph;
+    this.fgCanvas.width = pw;
+    this.fgCanvas.height = ph;
 
-    // Keep relative position from center on viewport resize
+    const gl = this.gl;
+    this.blurW = Math.max(1, Math.ceil(pw / 2));
+    this.blurH = Math.max(1, Math.ceil(ph / 2));
+    gl.bindTexture(gl.TEXTURE_2D, this.fgBlurTexA);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, this.blurW, this.blurH, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+    gl.bindTexture(gl.TEXTURE_2D, this.fgBlurTexB);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, this.blurW, this.blurH, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+
     if (prevVw > 1 && prevVh > 1) {
       this.cx += (this.vw - prevVw) / 2;
       this.cy += (this.vh - prevVh) / 2;
       this.clampCenter();
     }
 
-    this.captureSceneAndBlur();
-    this.render();
+    this.captureForegroundAndBlur();
+    this.renderFrame();
   }
 
-  private captureSceneAndBlur(): void {
-    const ctx = this.sceneCtx;
+  private captureForegroundAndBlur(): void {
+    const ctx = this.fgCtx;
     ctx.setTransform(1, 0, 0, 1, 0, 0);
-    ctx.clearRect(0, 0, this.sceneCanvas.width, this.sceneCanvas.height);
+    ctx.clearRect(0, 0, this.fgCanvas.width, this.fgCanvas.height);
     ctx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
-    this.drawScene(ctx, this.vw, this.vh);
+    this.drawForeground(ctx, this.vw, this.vh);
 
     const gl = this.gl;
-    gl.bindTexture(gl.TEXTURE_2D, this.bgTex);
+    gl.bindTexture(gl.TEXTURE_2D, this.fgTex);
     gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, true);
-    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, this.sceneCanvas);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, this.fgCanvas);
 
-    this.updateBlur();
-  }
-
-  private updateBlur(): void {
-    const gl = this.gl;
-    const pw = this.sceneCanvas.width;
-    const ph = this.sceneCanvas.height;
-
-    gl.bindTexture(gl.TEXTURE_2D, this.blurTexA);
-    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, pw, ph, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
-    gl.bindTexture(gl.TEXTURE_2D, this.blurTexB);
-    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, pw, ph, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
-
-    gl.viewport(0, 0, pw, ph);
+    const bw = this.blurW;
+    const bh = this.blurH;
+    gl.viewport(0, 0, bw, bh);
     gl.disable(gl.BLEND);
     gl.useProgram(this.blurProg);
     gl.bindBuffer(gl.ARRAY_BUFFER, this.quadBuf);
@@ -539,36 +696,28 @@ export class TableGlassController {
     gl.uniform1i(this.blurTexLoc, 0);
     gl.activeTexture(gl.TEXTURE0);
 
-    const spread = this.config.blurAmount > 0 ? this.config.blurAmount * 2.5 : 0;
-
+    const spread = this.config.blurAmount > 0 ? this.config.blurAmount * 3.0 : 0;
     if (spread <= 0) {
-      // Single zero-offset copy to blurTexA
       gl.bindFramebuffer(gl.FRAMEBUFFER, this.blurFbA);
-      gl.bindTexture(gl.TEXTURE_2D, this.bgTex);
+      gl.bindTexture(gl.TEXTURE_2D, this.fgTex);
       gl.uniform2f(this.blurDirLoc, 0, 0);
       gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
-      gl.bindFramebuffer(gl.FRAMEBUFFER, null);
-      return;
+    } else {
+      let readTex = this.fgTex;
+      for (let i = 0; i < BLUR_ITERATIONS; i++) {
+        const step = spread * (i * 0.65 + 0.6);
+        gl.bindFramebuffer(gl.FRAMEBUFFER, this.blurFbB);
+        gl.bindTexture(gl.TEXTURE_2D, readTex);
+        gl.uniform2f(this.blurDirLoc, step / bw, 0);
+        gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+
+        gl.bindFramebuffer(gl.FRAMEBUFFER, this.blurFbA);
+        gl.bindTexture(gl.TEXTURE_2D, this.fgBlurTexB);
+        gl.uniform2f(this.blurDirLoc, 0, step / bh);
+        gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+        readTex = this.fgBlurTexA;
+      }
     }
-
-    let readTex = this.bgTex;
-    for (let i = 0; i < BLUR_ITERATIONS; i++) {
-      const step = spread * (i * 0.45 + 0.5);
-      // Horizontal pass -> blurFbB
-      gl.bindFramebuffer(gl.FRAMEBUFFER, this.blurFbB);
-      gl.bindTexture(gl.TEXTURE_2D, readTex);
-      gl.uniform2f(this.blurDirLoc, step / pw, 0);
-      gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
-
-      // Vertical pass -> blurFbA
-      gl.bindFramebuffer(gl.FRAMEBUFFER, this.blurFbA);
-      gl.bindTexture(gl.TEXTURE_2D, this.blurTexB);
-      gl.uniform2f(this.blurDirLoc, 0, step / ph);
-      gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
-
-      readTex = this.blurTexA;
-    }
-
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
   }
 
@@ -608,9 +757,9 @@ export class TableGlassController {
     this.vy = 0;
     this.omega = 0;
     this.lastMoveTime = performance.now();
-
     this.onCursorChange?.('grabbing');
     e.preventDefault();
+    this.startLoop();
   }
 
   private handlePointerMove(e: PointerEvent): void {
@@ -633,10 +782,6 @@ export class TableGlassController {
     const leverLen = Math.hypot(this.grabLocalX, this.grabLocalY);
 
     if (leverLen > 2) {
-      // Tractrix rigid-body tabletop pull:
-      // Keep the grabbed point pinned to the pointer while the center of mass
-      // trails behind it on the table at fixed lever length, producing natural
-      // rotation around the exact point being dragged.
       const localToCenterAngle = Math.atan2(-this.grabLocalY, -this.grabLocalX);
       const dx = this.cx - mx;
       const dy = this.cy - my;
@@ -649,14 +794,12 @@ export class TableGlassController {
         this.angle = Math.atan2(dirY, dirX) - localToCenterAngle;
       }
     } else {
-      // Grabbed at the center of mass: pure translation, no spin.
       this.cx = mx;
       this.cy = my;
     }
 
     this.clampCenter();
 
-    // Track smoothed linear & angular velocity for tabletop glide on release
     let dAngle = this.angle - prevAngle;
     while (dAngle > Math.PI) dAngle -= Math.PI * 2;
     while (dAngle < -Math.PI) dAngle += Math.PI * 2;
@@ -669,7 +812,9 @@ export class TableGlassController {
     this.vy = this.vy * 0.6 + instVy * 0.4;
     this.omega = this.omega * 0.6 + instOmega * 0.4;
 
-    this.render();
+    if (!this.animateBlinds) {
+      this.renderGlass();
+    }
   }
 
   private handlePointerUp(e: PointerEvent): void {
@@ -680,14 +825,12 @@ export class TableGlassController {
     this.activePointerId = null;
     this.onCursorChange?.(this.hitTest(e.clientX, e.clientY) ? 'grab' : '');
 
-    // If user held still before releasing, kill stale momentum
     if (performance.now() - this.lastMoveTime > 80) {
       this.vx = 0;
       this.vy = 0;
       this.omega = 0;
     }
 
-    // Clamp extreme flick speeds for natural heavy-glass feel
     const maxSpeed = 1400;
     const speed = Math.hypot(this.vx, this.vy);
     if (speed > maxSpeed) {
@@ -698,65 +841,86 @@ export class TableGlassController {
     this.omega = Math.max(-8, Math.min(8, this.omega));
 
     if (Math.hypot(this.vx, this.vy) > 5 || Math.abs(this.omega) > 0.05) {
-      this.startCoast();
+      this.startLoop();
     }
   }
 
-  private startCoast(): void {
+  private startLoop(): void {
     if (this.rafId !== null) return;
     this.lastFrameTime = performance.now();
     const tick = (now: number) => {
-      if (this.destroyed || this.dragging) {
+      if (this.destroyed) {
         this.rafId = null;
         return;
       }
       const dt = Math.min((now - this.lastFrameTime) / 1000, 0.05);
       this.lastFrameTime = now;
 
-      this.cx += this.vx * dt;
-      this.cy += this.vy * dt;
-      this.angle += this.omega * dt;
+      let moving = this.dragging;
+      if (!this.dragging && (Math.hypot(this.vx, this.vy) > 4 || Math.abs(this.omega) > 0.02)) {
+        moving = true;
+        this.cx += this.vx * dt;
+        this.cy += this.vy * dt;
+        this.angle += this.omega * dt;
 
-      // Soft bounce off viewport edges
-      const margin = Math.min(this.pillW, this.pillH) * 0.45;
-      if (this.cx < margin) {
-        this.cx = margin;
-        this.vx = Math.abs(this.vx) * 0.35;
-      } else if (this.cx > this.vw - margin) {
-        this.cx = this.vw - margin;
-        this.vx = -Math.abs(this.vx) * 0.35;
-      }
-      if (this.cy < margin) {
-        this.cy = margin;
-        this.vy = Math.abs(this.vy) * 0.35;
-      } else if (this.cy > this.vh - margin) {
-        this.cy = this.vh - margin;
-        this.vy = -Math.abs(this.vy) * 0.35;
-      }
+        const margin = Math.min(this.pillW, this.pillH) * 0.45;
+        if (this.cx < margin) {
+          this.cx = margin;
+          this.vx = Math.abs(this.vx) * 0.35;
+        } else if (this.cx > this.vw - margin) {
+          this.cx = this.vw - margin;
+          this.vx = -Math.abs(this.vx) * 0.35;
+        }
+        if (this.cy < margin) {
+          this.cy = margin;
+          this.vy = Math.abs(this.vy) * 0.35;
+        } else if (this.cy > this.vh - margin) {
+          this.cy = this.vh - margin;
+          this.vy = -Math.abs(this.vy) * 0.35;
+        }
 
-      // Smooth heavy-glass-on-table friction
-      const linDecay = Math.exp(-5.5 * dt);
-      const angDecay = Math.exp(-6.5 * dt);
-      this.vx *= linDecay;
-      this.vy *= linDecay;
-      this.omega *= angDecay;
-
-      this.render();
-
-      if (Math.hypot(this.vx, this.vy) > 4 || Math.abs(this.omega) > 0.02) {
-        this.rafId = requestAnimationFrame(tick);
-      } else {
+        const linDecay = Math.exp(-5.5 * dt);
+        const angDecay = Math.exp(-6.5 * dt);
+        this.vx *= linDecay;
+        this.vy *= linDecay;
+        this.omega *= angDecay;
+      } else if (!this.dragging) {
         this.vx = 0;
         this.vy = 0;
         this.omega = 0;
+      }
+
+      if (this.animateBlinds) {
+        this.updateSlatTexture((now - this.startTime) / 1000);
+        this.renderFrame();
+        this.rafId = requestAnimationFrame(tick);
+      } else if (moving) {
+        this.renderGlass();
+        this.rafId = requestAnimationFrame(tick);
+      } else {
         this.rafId = null;
       }
     };
     this.rafId = requestAnimationFrame(tick);
   }
 
-  public render(): void {
-    if (this.destroyed) return;
+  private renderBlinds(): void {
+    const gl = this.bgGl;
+    gl.viewport(0, 0, this.bgCanvas.width, this.bgCanvas.height);
+    gl.useProgram(this.bgProg);
+    gl.bindBuffer(gl.ARRAY_BUFFER, this.bgQuadBuf);
+    gl.enableVertexAttribArray(this.bgPosLoc);
+    gl.vertexAttribPointer(this.bgPosLoc, 2, gl.FLOAT, false, 0, 0);
+
+    gl.activeTexture(gl.TEXTURE0);
+    gl.bindTexture(gl.TEXTURE_2D, this.bgStaticTex);
+    gl.activeTexture(gl.TEXTURE1);
+    gl.bindTexture(gl.TEXTURE_2D, this.bgSlatTex);
+
+    gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+  }
+
+  private renderGlass(): void {
     const gl = this.gl;
     const pw = this.canvas.width;
     const ph = this.canvas.height;
@@ -777,12 +941,20 @@ export class TableGlassController {
     gl.vertexAttribPointer(this.glassPosLoc, 2, gl.FLOAT, false, 0, 0);
 
     gl.activeTexture(gl.TEXTURE0);
-    gl.bindTexture(gl.TEXTURE_2D, this.bgTex);
-    gl.uniform1i(this.glassUniforms.u_bgTex, 0);
+    gl.bindTexture(gl.TEXTURE_2D, this.glassBgStaticTex);
+    gl.uniform1i(this.glassUniforms.u_bgStaticTex, 0);
 
     gl.activeTexture(gl.TEXTURE1);
-    gl.bindTexture(gl.TEXTURE_2D, this.blurTexA);
-    gl.uniform1i(this.glassUniforms.u_blurTex, 1);
+    gl.bindTexture(gl.TEXTURE_2D, this.glassSlatTex);
+    gl.uniform1i(this.glassUniforms.u_slatTex, 1);
+
+    gl.activeTexture(gl.TEXTURE2);
+    gl.bindTexture(gl.TEXTURE_2D, this.fgTex);
+    gl.uniform1i(this.glassUniforms.u_fgTex, 2);
+
+    gl.activeTexture(gl.TEXTURE3);
+    gl.bindTexture(gl.TEXTURE_2D, this.fgBlurTexA);
+    gl.uniform1i(this.glassUniforms.u_fgBlurTex, 3);
 
     gl.uniform2f(this.glassUniforms.u_center, this.cx * dpr, this.cy * dpr);
     gl.uniform2f(this.glassUniforms.u_size, this.pillW * dpr, this.pillH * dpr);
@@ -810,6 +982,12 @@ export class TableGlassController {
     gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
   }
 
+  private renderFrame(): void {
+    if (this.destroyed) return;
+    this.renderBlinds();
+    this.renderGlass();
+  }
+
   public destroy(): void {
     this.destroyed = true;
     if (this.rafId !== null) {
@@ -822,10 +1000,17 @@ export class TableGlassController {
     window.removeEventListener('pointerup', this.onPointerUpBound);
     window.removeEventListener('pointercancel', this.onPointerUpBound);
 
+    this.bgGl.deleteTexture(this.bgStaticTex);
+    this.bgGl.deleteTexture(this.bgSlatTex);
+    this.bgGl.deleteBuffer(this.bgQuadBuf);
+    this.bgGl.deleteProgram(this.bgProg);
+
     const gl = this.gl;
-    gl.deleteTexture(this.bgTex);
-    gl.deleteTexture(this.blurTexA);
-    gl.deleteTexture(this.blurTexB);
+    gl.deleteTexture(this.glassBgStaticTex);
+    gl.deleteTexture(this.glassSlatTex);
+    gl.deleteTexture(this.fgTex);
+    gl.deleteTexture(this.fgBlurTexA);
+    gl.deleteTexture(this.fgBlurTexB);
     gl.deleteFramebuffer(this.blurFbA);
     gl.deleteFramebuffer(this.blurFbB);
     gl.deleteBuffer(this.quadBuf);

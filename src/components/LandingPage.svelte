@@ -23,6 +23,7 @@
     copiedUrl,
   }: Props = $props();
 
+  let bgCanvas = $state<HTMLCanvasElement | null>(null);
   let glassCanvas = $state<HTMLCanvasElement | null>(null);
   let glassCursor = $state('');
   let controller: TableGlassController | null = null;
@@ -73,20 +74,11 @@
 
   onMount(() => {
     let cancelled = false;
-    let bgImg: HTMLImageElement | null = null;
     let wordmarkImg: HTMLImageElement | null = null;
     let warningImg: HTMLImageElement | null = null;
+    const prefersReducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 
-    function drawScene(ctx: CanvasRenderingContext2D, vw: number, vh: number) {
-      // Base background
-      ctx.fillStyle = '#e8e8e8';
-      ctx.fillRect(0, 0, vw, vh);
-
-      // Scaled background SVG (matches preserveAspectRatio="none")
-      if (bgImg) {
-        ctx.drawImage(bgImg, 0, 0, vw, vh);
-      }
-
+    function drawForeground(ctx: CanvasRenderingContext2D, vw: number, vh: number) {
       // TYPEGLASS wordmark
       if (wordmarkImg) {
         ctx.drawImage(wordmarkImg, vw / 2 - 281, vh / 2 - 112, 562, 221);
@@ -201,10 +193,9 @@
     }
 
     async function setup() {
-      if (!glassCanvas) return;
+      if (!bgCanvas || !glassCanvas) return;
 
-      const [loadedBg, loadedWordmark, loadedWarning] = await Promise.all([
-        loadImage('/landing-bg.svg'),
+      const [loadedWordmark, loadedWarning] = await Promise.all([
         loadImage('/typeglass-wordmark.svg'),
         loadImage('/warning-icon.svg'),
         document.fonts.load('500 24px Geist').catch(() => {}),
@@ -213,13 +204,13 @@
         document.fonts.ready,
       ]);
 
-      if (cancelled || !glassCanvas) return;
+      if (cancelled || !bgCanvas || !glassCanvas) return;
 
-      bgImg = loadedBg;
       wordmarkImg = loadedWordmark;
       warningImg = loadedWarning;
 
       controller = new TableGlassController({
+        bgCanvas,
         canvas: glassCanvas,
         config: glassConfig,
         pillWidth: 197,
@@ -227,7 +218,8 @@
         initialAngleDeg: 12.99,
         initialOffsetX: 257,
         initialOffsetY: -97,
-        drawScene,
+        drawForeground,
+        animateBlinds: !prefersReducedMotion,
         onCursorChange: (c) => {
           glassCursor = c;
         },
@@ -243,24 +235,22 @@
     };
   });
 
-  // Re-capture scene whenever the Load Fonts button label changes
+  // Re-capture static foreground only when the Load Fonts button label changes
   $effect(() => {
     void isQuerying;
     void copiedUrl;
-    controller?.refreshScene();
+    controller?.refreshForeground();
   });
 </script>
 
 <div class="landing-root" style:cursor={glassCursor || undefined}>
   <div class="landing-base" aria-hidden="true"></div>
 
-  <img
+  <canvas
     class="landing-bg-svg"
-    src="/landing-bg.svg"
-    alt=""
+    bind:this={bgCanvas}
     aria-hidden="true"
-    draggable="false"
-  />
+  ></canvas>
 
   <div class="landing-scene">
     <img
