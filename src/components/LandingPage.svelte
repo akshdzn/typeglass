@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onMount } from 'svelte';
-  import { LiquidGlass, invalidateFontEmbedCache } from '@ybouane/liquidglass';
+  import type { GlassConfig } from '@ybouane/liquidglass';
+  import { TableGlassController } from '../lib/tableGlass';
 
   interface Props {
     apiSupported: boolean;
@@ -22,10 +23,11 @@
     copiedUrl,
   }: Props = $props();
 
-  let rootEl = $state<HTMLDivElement | null>(null);
-  let glassEl = $state<HTMLDivElement | null>(null);
+  let glassCanvas = $state<HTMLCanvasElement | null>(null);
+  let glassCursor = $state('');
+  let controller: TableGlassController | null = null;
 
-  const glassConfig = JSON.stringify({
+  const glassConfig: GlassConfig = {
     blurAmount: 0.04,
     refraction: 0.9,
     chromAberration: 0.145,
@@ -45,59 +47,213 @@
     floating: true,
     button: false,
     bevelMode: 0,
-  });
+  };
+
+  function loadImage(src: string): Promise<HTMLImageElement> {
+    return new Promise((resolve, reject) => {
+      const img = new Image();
+      img.onload = () => resolve(img);
+      img.onerror = reject;
+      img.src = src;
+    });
+  }
+
+  function fillRoundRect(
+    ctx: CanvasRenderingContext2D,
+    x: number,
+    y: number,
+    w: number,
+    h: number,
+    r: number
+  ) {
+    ctx.beginPath();
+    ctx.roundRect(x, y, w, h, r);
+    ctx.fill();
+  }
 
   onMount(() => {
-    let instance: LiquidGlass | null = null;
     let cancelled = false;
+    let bgImg: HTMLImageElement | null = null;
+    let wordmarkImg: HTMLImageElement | null = null;
+    let warningImg: HTMLImageElement | null = null;
+
+    function drawScene(ctx: CanvasRenderingContext2D, vw: number, vh: number) {
+      // Base background
+      ctx.fillStyle = '#e8e8e8';
+      ctx.fillRect(0, 0, vw, vh);
+
+      // Scaled background SVG (matches preserveAspectRatio="none")
+      if (bgImg) {
+        ctx.drawImage(bgImg, 0, 0, vw, vh);
+      }
+
+      // TYPEGLASS wordmark
+      if (wordmarkImg) {
+        ctx.drawImage(wordmarkImg, vw / 2 - 281, vh / 2 - 112, 562, 221);
+      }
+
+      // Font Manager kicker
+      ctx.fillStyle = 'rgba(0, 0, 0, 0.68)';
+      ctx.font = '500 24px Geist, ui-sans-serif, system-ui, sans-serif';
+      ctx.textBaseline = 'top';
+      ctx.textAlign = 'left';
+      if ('letterSpacing' in ctx) {
+        (ctx as CanvasRenderingContext2D & { letterSpacing: string }).letterSpacing = '-2.16px';
+      }
+      ctx.fillText('Font Manager', vw / 2 - 279, vh / 2 - 155 + 3);
+
+      // Load Fonts pill button
+      const btnText = apiSupported
+        ? isQuerying
+          ? 'Loading...'
+          : 'Load Fonts'
+        : copiedUrl
+          ? 'Copied'
+          : isFirefox
+            ? 'Copy URL'
+            : 'Load Fonts';
+      ctx.font = '500 24px Geist, ui-sans-serif, system-ui, sans-serif';
+      const measured = ctx.measureText(btnText).width;
+      const btnW = Math.max(129, Math.ceil(measured + 24));
+      const btnH = 37;
+      const btnX = vw / 2 + 149;
+      const btnY = vh / 2 + 120;
+      ctx.fillStyle = '#24211c';
+      fillRoundRect(ctx, btnX, btnY, btnW, btnH, 48);
+      ctx.fillStyle = '#ffffff';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(btnText, btnX + btnW / 2, btnY + btnH / 2 + 1);
+
+      // Bottom-left support-warning badge (left: 10, bottom: 10, 287x60)
+      const swX = 10;
+      const swY = vh - 10 - 60;
+
+      // Dark icon box
+      ctx.fillStyle = '#24211c';
+      ctx.fillRect(swX, swY + 14, 46, 46);
+      if (warningImg) {
+        ctx.drawImage(warningImg, swX + 8, swY + 22, 30, 30);
+      }
+
+      // White body box
+      ctx.fillStyle = '#ffffff';
+      ctx.fillRect(swX + 46, swY + 14, 227, 46);
+      ctx.strokeStyle = '#24211c';
+      ctx.lineWidth = 1;
+      ctx.strokeRect(swX + 46.5, swY + 14.5, 226, 45);
+
+      // Badge text
+      ctx.fillStyle = '#000000';
+      ctx.textAlign = 'left';
+      ctx.textBaseline = 'top';
+      if ('letterSpacing' in ctx) {
+        (ctx as CanvasRenderingContext2D & { letterSpacing: string }).letterSpacing = '-0.98px';
+      }
+      ctx.font = '400 14px Geist, ui-sans-serif, system-ui, sans-serif';
+      ctx.fillText('Supported in Chromium Browsers only', swX + 52, swY + 22);
+      if ('letterSpacing' in ctx) {
+        (ctx as CanvasRenderingContext2D & { letterSpacing: string }).letterSpacing = '-0.7px';
+      }
+      ctx.font = '400 10px Geist, ui-sans-serif, system-ui, sans-serif';
+      ctx.fillText('LOCAL FONT ACCESS API', swX + 52, swY + 42);
+
+      // Beveled corner ribbon
+      ctx.fillStyle = '#24211c';
+      ctx.fillRect(swX + 220, swY, 53, 14);
+      // Top wedge
+      ctx.beginPath();
+      ctx.moveTo(swX + 220, swY);
+      ctx.lineTo(swX + 206, swY + 14);
+      ctx.lineTo(swX + 220, swY + 14);
+      ctx.closePath();
+      ctx.fill();
+      // Right top triangle
+      ctx.beginPath();
+      ctx.moveTo(swX + 273, swY + 14);
+      ctx.lineTo(swX + 287, swY);
+      ctx.lineTo(swX + 287, swY + 14);
+      ctx.closePath();
+      ctx.fill();
+      // Right middle square
+      ctx.fillRect(swX + 273, swY + 14, 14, 14);
+      // Right bottom triangle
+      ctx.beginPath();
+      ctx.moveTo(swX + 273, swY + 28);
+      ctx.lineTo(swX + 287, swY + 28);
+      ctx.lineTo(swX + 273, swY + 42);
+      ctx.closePath();
+      ctx.fill();
+
+      // Bottom-right akshdzn credit (right: 15, bottom: 10)
+      if ('letterSpacing' in ctx) {
+        (ctx as CanvasRenderingContext2D & { letterSpacing: string }).letterSpacing = '-1.12px';
+      }
+      ctx.font = '400 16px Geist, ui-sans-serif, system-ui, sans-serif';
+      ctx.fillStyle = '#000000';
+      ctx.textAlign = 'right';
+      ctx.textBaseline = 'bottom';
+      ctx.fillText('akshdzn', vw - 15, vh - 10);
+
+      if ('letterSpacing' in ctx) {
+        (ctx as CanvasRenderingContext2D & { letterSpacing: string }).letterSpacing = '0px';
+      }
+    }
 
     async function setup() {
-      if (!rootEl || !glassEl) return;
+      if (!glassCanvas) return;
 
-      // Ensure Unique (local VF) and Geist (Google Fonts) are loaded before
-      // LiquidGlass caches fonts and rasterizes the background scene.
-      try {
-        await Promise.all([
-          document.fonts.load('600 300px Unique'),
-          document.fonts.load('500 24px Geist'),
-          document.fonts.load('400 14px Geist'),
-          document.fonts.ready,
-        ]);
-      } catch {
-        // Proceed even if a font fails to report via FontFaceSet.
-      }
+      const [loadedBg, loadedWordmark, loadedWarning] = await Promise.all([
+        loadImage('/landing-bg.svg'),
+        loadImage('/typeglass-wordmark.svg'),
+        loadImage('/warning-icon.svg'),
+        document.fonts.load('500 24px Geist').catch(() => {}),
+        document.fonts.load('400 14px Geist').catch(() => {}),
+        document.fonts.load('400 16px Geist').catch(() => {}),
+        document.fonts.ready,
+      ]);
 
-      if (cancelled || !rootEl || !glassEl) return;
+      if (cancelled || !glassCanvas) return;
 
-      invalidateFontEmbedCache();
-      instance = await LiquidGlass.init({
-        root: rootEl,
-        glassElements: [glassEl],
+      bgImg = loadedBg;
+      wordmarkImg = loadedWordmark;
+      warningImg = loadedWarning;
+
+      controller = new TableGlassController({
+        canvas: glassCanvas,
+        config: glassConfig,
+        pillWidth: 197,
+        pillHeight: 87,
+        initialAngleDeg: 12.99,
+        initialOffsetX: 257,
+        initialOffsetY: -97,
+        drawScene,
+        onCursorChange: (c) => {
+          glassCursor = c;
+        },
       });
-
-      if (cancelled && instance) {
-        instance.destroy();
-        instance = null;
-      }
     }
 
     setup();
 
     return () => {
       cancelled = true;
-      if (instance) {
-        instance.destroy();
-        instance = null;
-      }
+      controller?.destroy();
+      controller = null;
     };
+  });
+
+  // Re-capture scene whenever the Load Fonts button label changes
+  $effect(() => {
+    void isQuerying;
+    void copiedUrl;
+    controller?.refreshScene();
   });
 </script>
 
-<div class="landing-root" bind:this={rootEl}>
-  <!-- Solid base color captured by LiquidGlass (root itself is never captured) -->
+<div class="landing-root" style:cursor={glassCursor || undefined}>
   <div class="landing-base" aria-hidden="true"></div>
 
-  <!-- Scaling background SVG (preserveAspectRatio="none" inside SVG) -->
   <img
     class="landing-bg-svg"
     src="/landing-bg.svg"
@@ -106,10 +262,6 @@
     draggable="false"
   />
 
-  <!-- Full-viewport scene wrapper at (0,0) with zero offset so html-to-image
-       captures every element inside at its exact viewport position (otherwise
-       position:absolute elements with left/top offsets get clipped out of
-       their own toCanvas snapshot by @ybouane/liquidglass). -->
   <div class="landing-scene">
     <img
       class="landing-wordmark"
@@ -154,7 +306,6 @@
         <span class="sw-title">Supported in Chromium Browsers only</span>
         <span class="sw-sub">LOCAL FONT ACCESS API</span>
       </div>
-      <!-- Decorative corner bevel matching Figma rectangles 2-6 -->
       <div class="sw-top-bar" aria-hidden="true"></div>
       <svg class="sw-top-wedge" viewBox="0 0 14 14" width="14" height="14" aria-hidden="true">
         <path d="M14 0H14L0 14H14V0Z" fill="#24211c" />
@@ -171,17 +322,20 @@
     </div>
 
     <!-- Bottom-right author credit (Figma: left 1129, top 689) -->
-    <span class="landing-credit">akshdzn</span>
+    <a
+      class="landing-credit"
+      href="https://github.com/akshdzn"
+      target="_blank"
+      rel="noopener noreferrer"
+    >akshdzn</a>
   </div>
 
-  <!-- Draggable liquid glass pill (must be a direct child of .landing-root) -->
-  <div
-    class="landing-glass"
-    bind:this={glassEl}
-    data-config={glassConfig}
-    role="img"
-    aria-label="Draggable liquid glass lens"
-  ></div>
+  <!-- Interactive WebGL liquid glass overlay: always click-through except when window pointerdown hits the pill -->
+  <canvas
+    class="landing-glass-layer"
+    bind:this={glassCanvas}
+    aria-label="Draggable liquid glass pill"
+  ></canvas>
 </div>
 
 <style>
@@ -192,6 +346,8 @@
     overflow: hidden;
     background: #e8e8e8;
     font-family: 'Geist', ui-sans-serif, system-ui, sans-serif;
+    user-select: none;
+    -webkit-user-select: none;
   }
 
   .landing-base {
@@ -213,7 +369,6 @@
     user-select: none;
   }
 
-  /* Full-viewport layer at (0,0) so html-to-image captures all children cleanly */
   .landing-scene {
     position: relative;
     width: 100%;
@@ -221,11 +376,6 @@
     z-index: 2;
   }
 
-  /* Figma 1200x720 coordinates relative to center (600, 360):
-   * TYPEGLASS wordmark: 562x221 centered horizontally, ink starts ~248px (top: -112px)
-   * Font Manager: (321, 205) => (-279, -155)
-   * Load Fonts:   (749, 480) => (+149, +120)
-   */
   .landing-wordmark {
     position: absolute;
     left: calc(50% - 281px);
@@ -309,7 +459,6 @@
     z-index: 2;
   }
 
-  /* Figma support-warning: (10, 650) size 287x60 in 1200x720 => left: 10px, bottom: 10px */
   .support-warning {
     position: absolute;
     left: 10px;
@@ -404,7 +553,6 @@
     display: block;
   }
 
-  /* Figma akshdzn: (1129, 689) size 56x21 in 1200x720 => right: 15px, bottom: 10px */
   .landing-credit {
     position: absolute;
     right: 15px;
@@ -415,28 +563,22 @@
     line-height: 21px;
     letter-spacing: -0.07em;
     color: #000000;
+    text-decoration: none;
     z-index: 2;
   }
 
-  /* Figma glass: (768.56, 198) size 197x87 in 1200x720
-   * Offset from frame center (600, 360) is (+168.56, -162)
-   * Note: Kept axis-aligned (no CSS rotate) because @ybouane/liquidglass
-   * samples axis-aligned getBoundingClientRect() and overwrites transform on drag.
-   */
-  .landing-glass {
-    position: absolute;
-    left: calc(50% + 168.56px);
-    top: calc(50% - 162px);
-    width: 197px;
-    height: 87px;
-    border-radius: 96px;
-    background: rgba(255, 255, 255, 0.1);
-    z-index: 5;
-    cursor: grab;
-    touch-action: none;
+  .landing-credit:hover {
+    text-decoration: underline;
+    text-underline-offset: 3px;
   }
 
-  .landing-glass:active {
-    cursor: grabbing;
+  .landing-glass-layer {
+    position: fixed;
+    inset: 0;
+    width: 100vw;
+    height: 100vh;
+    z-index: 5;
+    pointer-events: none;
+    touch-action: none;
   }
 </style>
