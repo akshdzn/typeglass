@@ -210,9 +210,9 @@
   <header class="topbar">
     <div class="topbar-inner">
       <div class="brand">
-        <span class="brand-mark" aria-hidden="true">Aa</span>
+        <span class="brand-mark" aria-hidden="true">Tg</span>
         <div class="brand-text">
-          <h1>typeglass</h1>
+          <h1>TYPEGLASS</h1>
           {#if hasLoaded}
             <span class="brand-stats">
               {families.length} families &middot; {totalFaces} faces
