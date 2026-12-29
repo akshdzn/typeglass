@@ -16,6 +16,7 @@
   import { clearOutlineCache } from './lib/outlines';
   import FontCard from './components/FontCard.svelte';
   import SpecimenDrawer from './components/SpecimenDrawer.svelte';
+  import LandingPage from './components/LandingPage.svelte';
 
   const FAVORITES_KEY = 'typeglass:favorites:v1';
   const THEME_KEY = 'typeglass:theme:v1';
@@ -194,6 +195,17 @@
   }
 </script>
 
+{#if !hasLoaded}
+  <LandingPage
+    {apiSupported}
+    {isFirefox}
+    {isQuerying}
+    {errorMessage}
+    onLoadFonts={handleLoadSystemFonts}
+    onCopyUrl={copyPageUrl}
+    {copiedUrl}
+  />
+{:else}
 <div class="app-shell">
   <header class="topbar">
     <div class="topbar-inner">
@@ -252,92 +264,6 @@
   </header>
 
   <main class="main-content">
-    {#if !apiSupported && isFirefox}
-      <section class="hero-stage">
-        <div class="hero-card error-page" role="alert">
-          <div class="error-page-icon" aria-hidden="true">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
-              <circle cx="12" cy="12" r="10" />
-              <line x1="12" y1="8" x2="12" y2="12" />
-              <line x1="12" y1="16" x2="12.01" y2="16" />
-            </svg>
-          </div>
-          <p class="hero-kicker error-kicker">Firefox browser detected</p>
-          <h2 class="hero-title">Local fonts can&rsquo;t be accessed in Firefox</h2>
-          <p class="hero-desc">
-            Firefox and Firefox-based browsers (such as LibreWolf, Waterfox, Zen, and Floorp) do
-            not support the <code>window.queryLocalFonts()</code> API. Mozilla intentionally blocks
-            access to the list of installed system fonts as a privacy and anti-fingerprinting
-            protection.
-          </p>
-
-          <div class="error-page-callout">
-            <strong>How to use typeglass</strong>
-            <p>
-              Open this page in a Chromium-based browser (Chrome, Edge, Brave, Opera, or Vivaldi)
-              over HTTPS or <code>localhost</code>.
-            </p>
-          </div>
-
-          <div class="hero-actions">
-            <button type="button" class="btn btn-primary" onclick={copyPageUrl}>
-              {copiedUrl ? 'URL copied' : 'Copy page URL'}
-            </button>
-          </div>
-        </div>
-      </section>
-    {:else if !hasLoaded}
-      <section class="hero-stage">
-        <div class="hero-card">
-          <p class="hero-kicker">
-            {#if apiSupported}
-              Local Font Access API ready
-            {:else}
-              Unsupported browser
-            {/if}
-          </p>
-          <h2 class="hero-title">
-            Inspect every font installed on your system, rendered accurately.
-          </h2>
-          <p class="hero-desc">
-            {#if apiSupported}
-              typeglass queries <code>window.queryLocalFonts()</code> and loads each visible
-              typeface directly from its installed font binary via <code>FontFace</code>, preventing
-              synthetic weights and fallback substitution.
-            {:else}
-              This browser does not expose <code>window.queryLocalFonts()</code>. Open typeglass
-              in a Chromium-based browser (Chrome, Edge, Opera) over HTTPS or
-              <code>localhost</code> to query installed system fonts.
-            {/if}
-          </p>
-
-          {#if errorMessage}
-            <div class="error-banner" role="alert">
-              {errorMessage}
-            </div>
-          {/if}
-
-          <div class="hero-actions">
-            {#if apiSupported}
-              <button
-                type="button"
-                class="btn btn-primary"
-                onclick={handleLoadSystemFonts}
-                disabled={isQuerying}
-              >
-                {isQuerying ? 'Requesting access...' : 'Load system fonts'}
-              </button>
-            {/if}
-          </div>
-
-          <ul class="hero-highlights">
-            <li>100% local — nothing leaves your browser</li>
-            <li>Zero synthetic bold/italic distortion</li>
-            <li>Inspect styles, waterfalls, glyphs &amp; PostScript metadata</li>
-          </ul>
-        </div>
-      </section>
-    {:else}
       <section class="toolbar" aria-label="Font controls">
         <div class="toolbar-row">
           <div class="search-wrap">
@@ -490,9 +416,9 @@
           {/each}
         </section>
       {/if}
-    {/if}
   </main>
 </div>
+{/if}
 
 {#if selectedGroup}
   <SpecimenDrawer
